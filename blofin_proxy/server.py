@@ -101,7 +101,7 @@ async def _cached_get(request: web.Request, ttl: float) -> web.Response:
 
 
 async def candles(request: web.Request) -> web.Response:
-    """WS-fed candles; on a cold key, seed from REST and start the watcher."""
+    """WS-fed candles; on a cold or stale key, seed from REST and (re)start the watcher."""
     # Historical pages must never read or seed the live candle book. Preserve
     # both cursors and the upstream limit (up to 1440, versus 300 live rows).
     if "after" in request.query or "before" in request.query:
@@ -124,8 +124,8 @@ async def candles(request: web.Request) -> web.Response:
         # Not a well-formed candles request; forward verbatim.
         return await catch_all(request)
 
-    rows = book.rest_rows(inst_id, bar, limit)
-    if not rows:
+    if book.is_stale(inst_id, bar):
+        # Cold key, or the WS feed stopped updating it: never serve old candles.
         try:
             seed_ttl = max(5.0, bar_to_seconds(bar) / 4)
         except ValueError:
@@ -151,7 +151,7 @@ async def candles(request: web.Request) -> web.Response:
 
         data = await cache.get_or_fetch("seed:" + request.path_qs, seed_ttl, fetch_seed)
         book.seed(inst_id, bar, data)
-        rows = book.rest_rows(inst_id, bar, limit)
+    rows = book.rest_rows(inst_id, bar, limit)
 
     if feed is not None:
         await feed.ensure_candles(inst_id, bar)
