@@ -129,7 +129,9 @@ class UpstreamClient:
         await self.limiter.acquire()
         self.request_count += 1
         url = self._url(path, query_string)
-        logger.info("upstream #%d %s %s", self.request_count, method, url)
+        # DEBUG, not INFO: one line per upstream call fills a small disk. The
+        # count is summarised periodically by __main__ and served on /status.
+        logger.debug("upstream #%d %s %s", self.request_count, method, url)
         session = self._decoding if decode else self._verbatim
         async with session.request(method, url, data=body, headers=headers) as resp:
             yield resp

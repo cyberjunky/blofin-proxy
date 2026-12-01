@@ -29,7 +29,25 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--rate", type=int, default=8, help="upstream requests per window")
     parser.add_argument("--rate-window", type=float, default=2.0, help="window in seconds")
     parser.add_argument("--log-level", default="INFO")
+    parser.add_argument(
+        "--summary-interval", type=float, default=900.0,
+        help="seconds between upstream call-count log lines",
+    )
     return parser.parse_args(argv)
+
+
+async def _log_upstream_summary(upstream: UpstreamClient, interval: float) -> None:
+    """One INFO line per interval with the upstream call count, silent when idle."""
+    last = upstream.request_count
+    while True:
+        await asyncio.sleep(interval)
+        total = upstream.request_count
+        if total != last:
+            logger.info(
+                "upstream: %d calls in the last %.0f min (%d since start)",
+                total - last, interval / 60, total,
+            )
+            last = total
 
 
 async def _run(args: argparse.Namespace) -> None:
@@ -60,7 +78,8 @@ async def _run(args: argparse.Namespace) -> None:
         feed = None  # type: ignore[assignment]
 
     app = make_app(upstream=upstream, cache=cache, book=book, feed=feed)
-    runner = web.AppRunner(app)
+    # No aiohttp access log: it writes a line for every bot request.
+    runner = web.AppRunner(app, access_log=None)
     await runner.setup()
     site = web.TCPSite(runner, args.host, args.port)
     await site.start()
@@ -68,9 +87,11 @@ async def _run(args: argparse.Namespace) -> None:
         "blofin_proxy listening on http://%s:%d -> %s (rate %d/%ss)",
         args.host, args.port, args.upstream, args.rate, args.rate_window,
     )
+    summary = asyncio.create_task(_log_upstream_summary(upstream, args.summary_interval))
     try:
         await asyncio.Event().wait()  # run until cancelled (Ctrl+C)
     finally:
+        summary.cancel()
         await runner.cleanup()
         if feed is not None:
             await feed.close()
