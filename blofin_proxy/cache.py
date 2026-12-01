@@ -94,6 +94,11 @@ class TTLCache:
         }
 
 
+# BloFin's largest candles page. The book holds this many rows per key, so a
+# bot asking for a 1000-candle frame gets 1000, not the 300 a fresh seed has.
+MAX_CANDLES = 1440
+
+
 class CandleBook:
     """Per ``(instId, bar)`` candle storage fed by WS updates and REST seeds.
 
@@ -115,8 +120,11 @@ class CandleBook:
     measured 9/9910 = 0.00091 against a true 0.001 — 9% out).
     """
 
-    def __init__(self, max_len: int = 500) -> None:
+    def __init__(self, max_len: int = MAX_CANDLES) -> None:
         self._books: dict[tuple[str, str], dict[int, list[float]]] = {}
+        # Rows asked of REST when a key was last seeded. A request for more
+        # than this reseeds deeper; fewer rows than this (a new listing) does not.
+        self._depth: dict[tuple[str, str], int] = {}
         self._contract_size: dict[str, float] = {}
         self._max_len = max_len
 
@@ -124,7 +132,9 @@ class CandleBook:
         """Record contractValue per instId, from the exchange's own market list."""
         self._contract_size.update(sizes)
 
-    def seed(self, inst_id: str, bar: str, rows: list[list[str]]) -> None:
+    def seed(
+        self, inst_id: str, bar: str, rows: list[list[str]], depth: int | None = None
+    ) -> None:
         """Replace the book from BloFin REST rows (newest-first, all strings).
 
         Rows are BloFin's 9-column shape — ``[ts, o, h, l, c, contractVol,
@@ -139,7 +149,13 @@ class CandleBook:
             base = float(row[6]) if len(row) > 6 else float(row[5])
             candles[ts] = [float(row[i]) for i in range(1, 5)] + [base]
         self._books[(inst_id, bar)] = candles
+        self._depth[(inst_id, bar)] = min(self._max_len, depth if depth is not None else len(rows))
         self._trim(inst_id, bar)
+
+    def depth(self, inst_id: str, bar: str) -> int:
+        """Rows asked of REST at the last seed (the rows held, for a WS-built book)."""
+        key = (inst_id, bar)
+        return self._depth.get(key, len(self._books.get(key, ())))
 
     def update(self, inst_id: str, bar: str, candle: list | tuple) -> None:
         """Apply one WS candle (``[ts_ms, o, h, l, c, vol]``, ccxt numeric shape).
@@ -166,6 +182,7 @@ class CandleBook:
     def drop(self, inst_id: str, bar: str) -> None:
         """Forget a key entirely, freeing its candles when its watcher is reaped."""
         self._books.pop((inst_id, bar), None)
+        self._depth.pop((inst_id, bar), None)
 
     def has(self, inst_id: str, bar: str) -> bool:
         return bool(self._books.get((inst_id, bar)))

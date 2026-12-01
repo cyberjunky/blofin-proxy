@@ -7,7 +7,7 @@ import time
 
 from aiohttp import web
 
-from .cache import CandleBook, TTLCache, _num, bar_to_seconds
+from .cache import MAX_CANDLES, CandleBook, TTLCache, _num, bar_to_seconds
 from .feed import FeedManager
 from .upstream import UpstreamClient
 
@@ -116,7 +116,7 @@ async def candles(request: web.Request) -> web.Response:
     inst_id = request.query.get("instId")
     bar = request.query.get("bar", "1m")
     try:
-        limit = max(1, min(300, int(request.query.get("limit", "100"))))
+        limit = max(1, min(MAX_CANDLES, int(request.query.get("limit", "100"))))
     except ValueError:
         limit = 100
 
@@ -124,8 +124,12 @@ async def candles(request: web.Request) -> web.Response:
         # Not a well-formed candles request; forward verbatim.
         return await catch_all(request)
 
-    if book.is_stale(inst_id, bar):
+    if book.is_stale(inst_id, bar) or limit > book.depth(inst_id, bar):
         # Cold key, or the WS feed stopped updating it: never serve old candles.
+        # Or a deeper frame than the book was seeded with (a bot starting with
+        # a 1000-candle frame after another asked for 300): seed that deep once.
+        seed_limit = max(limit, book.depth(inst_id, bar))
+        seed_query = f"instId={inst_id}&bar={bar}&limit={seed_limit}"
         try:
             seed_ttl = max(5.0, bar_to_seconds(bar) / 4)
         except ValueError:
@@ -133,7 +137,7 @@ async def candles(request: web.Request) -> web.Response:
 
         async def fetch_seed() -> list[list[str]]:
             status, _, body = await upstream.request(
-                "GET", MARKET_PREFIX + "candles", request.query_string
+                "GET", MARKET_PREFIX + "candles", seed_query
             )
             if status != 200:
                 raise web.HTTPBadGateway(
@@ -149,8 +153,8 @@ async def candles(request: web.Request) -> web.Response:
                 )
             return payload.get("data", [])
 
-        data = await cache.get_or_fetch("seed:" + request.path_qs, seed_ttl, fetch_seed)
-        book.seed(inst_id, bar, data)
+        data = await cache.get_or_fetch("seed:" + seed_query, seed_ttl, fetch_seed)
+        book.seed(inst_id, bar, data, depth=seed_limit)
     rows = book.rest_rows(inst_id, bar, limit)
 
     if feed is not None:

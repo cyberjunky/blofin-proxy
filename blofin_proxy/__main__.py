@@ -57,7 +57,8 @@ async def _run(args: argparse.Namespace) -> None:
     book = CandleBook()
 
     async def reseed(inst_id: str, bar: str) -> None:
-        query = f"instId={inst_id}&bar={bar}&limit=300"
+        depth = max(300, book.depth(inst_id, bar))  # keep the depth bots asked for
+        query = f"instId={inst_id}&bar={bar}&limit={depth}"
         status, _, body = await upstream.request(
             "GET", MARKET_PREFIX + "candles", query
         )
@@ -66,7 +67,7 @@ async def _run(args: argparse.Namespace) -> None:
             return
         payload = json.loads(body)
         if str(payload.get("code")) == "0":
-            book.seed(inst_id, bar, payload.get("data", []))
+            book.seed(inst_id, bar, payload.get("data", []), depth=depth)
             logger.info("reseeded %s %s from REST", inst_id, bar)
 
     feed = FeedManager(book, on_reseed=reseed)
